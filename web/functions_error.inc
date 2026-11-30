@@ -32,7 +32,7 @@ function init_errors() : void
 
   // The Mail and Net libraries generate E_STRICT errors, so disable E_STRICT (which became
   // part of E_ALL in PHP 5.4)
-  if (defined("E_STRICT"))
+  if (PHP_VERSION_ID < 80400 && defined("E_STRICT"))
   {
     $error_level = $error_level & ~E_STRICT;
   }

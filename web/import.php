@@ -1306,6 +1306,15 @@ if (!empty($import))
 
 echo "<h2>" . get_vocab('import_icalendar') . "</h2>\n";
 
+// Rimando alla pagina di import controllato dell'orario
+echo "<div style=\"padding:0.8em 1em;margin:0.5em 0 1.5em 0;background:#fff6dd;border:1px solid #e6cf85;border-radius:4px\">\n";
+echo "<p style=\"margin:0 0 0.6em 0\">Per importare l'<b>orario scolastico</b> (file .ics di EDT) usa la pagina dedicata: " .
+     "mostra un'anteprima con conflitti ed errori e modifica il database solo dopo la conferma.</p>\n";
+echo "<a href=\"" . htmlspecialchars(multisite('import_orario.php')) . "\" " .
+     "style=\"display:inline-block;padding:0.4em 1.2em;background:#1976d2;color:#fff;border-radius:4px;text-decoration:none;font-weight:bold\">" .
+     "Importa orario delle aule &raquo;</a>\n";
+echo "</div>\n";
+
 $compression_wrappers = get_compression_wrappers();
 
 echo "<p>\n" . get_vocab('import_intro') . "</p>\n";
