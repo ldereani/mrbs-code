@@ -1232,6 +1232,7 @@ function orario_analyse(string $path, array $opt) : array
 
   $closure_errors = array();
   $closures = orario_parse_closures($opt['chiusure'], $closure_errors);
+  $suspensions = orario_get_suspensions();
   foreach ($closure_errors as $e)
   {
     $plan['file_blocking'][] = $e;
@@ -1806,6 +1807,13 @@ function orario_analyse(string $path, array $opt) : array
               continue;
             }
             orario_round($occ, $opt['rounding'], $area);
+            // Lezioni sospese (es. assemblea di istituto): non vanno ricreate dal reimport.
+            // Si confrontano gli orari arrotondati, cioe' come sono (o sarebbero) salvati in MRBS.
+            if (orario_is_suspended($occ['start'], $occ['end'], $room['area_id'], $suspensions))
+            {
+              $add_excluded('lezioni sospese (assemblee, vedi pagina Sospensione lezioni)');
+              continue;
+            }
             if ((abs($occ['start'] - $s) > $shift_limit) || (abs($occ['end'] - $e) > $shift_limit))
             {
               orario_problem($occ, ORARIO_WARNING, "l'arrotondamento sposta la lezione da " .
@@ -2540,3 +2548,223 @@ function orario_write_report(array $plan, array $rooms, string $path, ?array $ap
   }
   fclose($fh);
 }
+
+
+/* ---------------------------------------------------------------------------
+ * Sospensione delle lezioni (es. assemblee di istituto)
+ *
+ * Una sospensione e' array('date' => 'Y-m-d', 'from' => 'HH:MM', 'to' => 'HH:MM',
+ * 'areas' => [id aree, vuoto = tutte], 'reason' => testo).  Le sospensioni sono salvate
+ * nella tabella variables di MRBS: l'import dell'orario non ricrea le lezioni sospese.
+ * ------------------------------------------------------------------------- */
+
+function orario_get_suspensions() : array
+{
+  $json = orario_var_get('orario_sospensioni');
+  $list = isset($json) ? json_decode($json, true) : null;
+  return is_array($list) ? array_values($list) : array();
+}
+
+
+function orario_save_suspensions(array $list) : void
+{
+  usort($list, function($a, $b) { return [$a['date'], $a['from']] <=> [$b['date'], $b['from']]; });
+  orario_var_set('orario_sospensioni', json_encode(array_values($list), JSON_UNESCAPED_UNICODE));
+}
+
+
+// Inizio e fine (timestamp) di una sospensione
+function orario_suspension_bounds(array $susp) : array
+{
+  $tz = new DateTimeZone(date_default_timezone_get());
+  $from = DateTimeImmutable::createFromFormat('!Y-m-d H:i', $susp['date'] . ' ' . $susp['from'], $tz);
+  $to = DateTimeImmutable::createFromFormat('!Y-m-d H:i', $susp['date'] . ' ' . $susp['to'], $tz);
+  return array($from->getTimestamp(), $to->getTimestamp());
+}
+
+
+// La lezione cade interamente in una sospensione?  (le lezioni a cavallo non si toccano)
+function orario_is_suspended(int $start, int $end, int $area_id, array $suspensions) : bool
+{
+  foreach ($suspensions as $susp)
+  {
+    if (!empty($susp['areas']) && !in_array($area_id, $susp['areas'], true))
+    {
+      continue;
+    }
+    list($from, $to) = orario_suspension_bounds($susp);
+    if (($start >= $from) && ($end <= $to))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+
+// Controlla e normalizza i dati di una sospensione inseriti nel modulo
+function orario_validate_suspension(string $date, string $from, string $to, array $areas, string $reason, array &$errors) : array
+{
+  $d = DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+  if (($d === false) || ($d->format('Y-m-d') !== $date))
+  {
+    $errors[] = "Data non valida.";
+  }
+  elseif ($date < date('Y-m-d'))
+  {
+    $errors[] = "La data e' nel passato.";
+  }
+  foreach (array('from' => $from, 'to' => $to) as $k => $v)
+  {
+    if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $v))
+    {
+      $errors[] = "Orario non valido: '$v' (usa HH:MM).";
+    }
+  }
+  if (empty($errors) && ($from >= $to))
+  {
+    $errors[] = "L'orario di fine deve essere successivo a quello di inizio.";
+  }
+  $areas = array_values(array_unique(array_map('intval', $areas)));
+  return array('date' => $date, 'from' => $from, 'to' => $to, 'areas' => $areas,
+               'reason' => utf8_substr(trim($reason), 0, 200));
+}
+
+
+/*
+ * Prenotazioni interessate da una sospensione:
+ *   delete  - lezioni importate interamente nella fascia (verranno eliminate)
+ *   partial - lezioni importate a cavallo dell'inizio o della fine (NON eliminate)
+ *   manual  - prenotazioni fatte a mano nella fascia (NON eliminate)
+ */
+function orario_suspension_candidates(array $susp) : array
+{
+  list($from, $to) = orario_suspension_bounds($susp);
+  $marker = orario_uid_marker();
+  $sql = "SELECT E.id, E.room_id, E.start_time, E.end_time, E.name, E.create_by, E.modified_by, E.ical_uid,
+                 E.repeat_id, R.room_name, R.area_id, A.area_name
+            FROM " . _tbl('entry') . " E, " . _tbl('room') . " R, " . _tbl('area') . " A
+           WHERE E.room_id = R.id AND R.area_id = A.id
+             AND E.start_time < ? AND E.end_time > ?
+        ORDER BY A.sort_key, A.area_name, R.sort_key, R.room_name, E.start_time";
+  $res = db()->query($sql, array($to, $from));
+  $out = array('delete' => array(), 'partial' => array(), 'manual' => array());
+  while (false !== ($row = $res->next_row_keyed()))
+  {
+    foreach (array('id', 'room_id', 'start_time', 'end_time', 'area_id') as $k)
+    {
+      $row[$k] = (int) $row[$k];
+    }
+    if (!empty($susp['areas']) && !in_array($row['area_id'], $susp['areas'], true))
+    {
+      continue;
+    }
+    if (($marker === '') || !str_contains((string)$row['ical_uid'], $marker))
+    {
+      $out['manual'][] = $row;
+    }
+    elseif (($row['start_time'] >= $from) && ($row['end_time'] <= $to))
+    {
+      $out['delete'][] = $row;
+    }
+    else
+    {
+      $out['partial'][] = $row;
+    }
+  }
+  return $out;
+}
+
+
+function orario_suspension_fingerprint(array $susp, array $candidates) : string
+{
+  $ids = array_column($candidates['delete'], 'id');
+  sort($ids);
+  return hash('sha256', json_encode($susp) . '|' . implode(',', $ids));
+}
+
+
+/*
+ * Elimina le lezioni importate della sospensione e la memorizza, tutto in una transazione.
+ * Se nel frattempo le prenotazioni sono cambiate rispetto all'anteprima non fa nulla.
+ */
+function orario_apply_suspension(array $susp, string $expected_fingerprint) : array
+{
+  $result = array('ok' => false, 'message' => '', 'deleted' => 0, 'candidates' => null);
+  $err = orario_check_transactional();
+  if (isset($err))
+  {
+    $result['message'] = $err;
+    return $result;
+  }
+  db()->begin();
+  try
+  {
+    if (!db()->mutex_lock(_tbl('entry')))
+    {
+      throw new Exception("Un'altra operazione sta modificando le prenotazioni: riprova tra poco.");
+    }
+    $candidates = orario_suspension_candidates($susp);
+    $result['candidates'] = $candidates;
+    if (orario_suspension_fingerprint($susp, $candidates) !== $expected_fingerprint)
+    {
+      throw new Exception("Le prenotazioni sono cambiate dopo l'anteprima: nessuna modifica effettuata. Controlla la nuova anteprima e conferma di nuovo.");
+    }
+    $marker = orario_uid_marker();
+    $repeat_ids = array();
+    foreach (array_chunk($candidates['delete'], 500) as $chunk)
+    {
+      $ids = array_column($chunk, 'id');
+      foreach ($chunk as $row)
+      {
+        if (isset($row['repeat_id']))
+        {
+          $repeat_ids[(int)$row['repeat_id']] = true;
+        }
+      }
+      $placeholders = implode(',', array_fill(0, count($ids), '?'));
+      $n = db()->command("DELETE FROM " . _tbl('entry') . " WHERE id IN ($placeholders) AND ical_uid LIKE ?",
+                         array_merge($ids, array('%' . $marker . '%')));
+      if ($n !== count($ids))
+      {
+        throw new Exception("Eliminate $n prenotazioni invece di " . count($ids) . ": operazione annullata.");
+      }
+      $result['deleted'] += $n;
+    }
+    foreach (array_chunk(array_keys($repeat_ids), 500) as $chunk)
+    {
+      $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+      db()->command("DELETE FROM " . _tbl('repeat') . " WHERE id IN ($placeholders)
+                       AND NOT EXISTS (SELECT 1 FROM " . _tbl('entry') . " E WHERE E.repeat_id = " . _tbl('repeat') . ".id)", $chunk);
+    }
+
+    // Memorizza la sospensione (sostituisce un'eventuale sospensione identica gia' presente)
+    $list = array_filter(orario_get_suspensions(), function($x) use ($susp) {
+      return !(($x['date'] === $susp['date']) && ($x['from'] === $susp['from']) && ($x['to'] === $susp['to']) &&
+               ($x['areas'] == $susp['areas']));
+    });
+    $list[] = $susp;
+    orario_save_suspensions($list);
+
+    db()->commit();
+    db()->mutex_unlock(_tbl('entry'));
+    $result['ok'] = true;
+    $result['message'] = "Sospensione registrata.";
+  }
+  catch (\Throwable $e)
+  {
+    if (db()->inTransaction())
+    {
+      db()->rollback();
+    }
+    db()->mutex_unlock_all();
+    $result['deleted'] = 0;
+    $result['message'] = ($e instanceof DBException) ? "Errore del database: tutte le modifiche sono state annullate." : $e->getMessage();
+    if ($e instanceof DBException)
+    {
+      trigger_error($e->getMessage(), E_USER_WARNING);
+    }
+  }
+  return $result;
+}
+

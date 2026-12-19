@@ -1313,6 +1313,9 @@ echo "<p style=\"margin:0 0 0.6em 0\">Per importare l'<b>orario scolastico</b> (
 echo "<a href=\"" . htmlspecialchars(multisite('import_orario.php')) . "\" " .
      "style=\"display:inline-block;padding:0.4em 1.2em;background:#1976d2;color:#fff;border-radius:4px;text-decoration:none;font-weight:bold\">" .
      "Importa orario delle aule &raquo;</a>\n";
+echo " &nbsp; <a href=\"" . htmlspecialchars(multisite('sospensioni_orario.php')) . "\" " .
+     "style=\"display:inline-block;padding:0.4em 1.2em;background:#fff;color:#1976d2;border:1px solid #1976d2;border-radius:4px;text-decoration:none;font-weight:bold\">" .
+     "Sospensione lezioni (assemblee) &raquo;</a>\n";
 echo "</div>\n";
 
 $compression_wrappers = get_compression_wrappers();

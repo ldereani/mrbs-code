@@ -786,6 +786,8 @@ try
          "solo dopo la tua conferma, tutto in una volta.</p>\n";
     echo "<p>Se reimporti un orario aggiornato, vengono create solo le lezioni nuove o cambiate e rimosse quelle che non ci sono piu'; " .
          "le lezioni uguali restano invariate e le prenotazioni fatte a mano non vengono mai cancellate.</p>\n";
+    echo "<p>Per togliere le lezioni di una mattina di assemblea usa la pagina <a href=\"" . h(multisite('sospensioni_orario.php')) . "\">" .
+         "<b>Sospensione lezioni</b></a>.</p>\n";
     orario_render_form(orario_default_options(), $rooms);
   }
 }
